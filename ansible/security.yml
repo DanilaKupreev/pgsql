@@ -1,0 +1,83 @@
+---
+- name: Базовая защита БД-сервера (UFW + Fail2ban + Sysctl)
+  hosts: db
+  become: yes
+  vars:
+    admin_cidrs:
+      - "172.18.40.0/24"
+      - "10.100.10.0/24"
+
+  tasks:
+    - name: Настройка Tinyproxy для APT
+      copy:
+        dest: /etc/apt/apt.conf.d/95proxies
+        content: |
+          Acquire::http::Proxy "http://82.179.130.24:8888";
+          Acquire::https::Proxy "http://82.179.130.24:8888";
+
+
+    - name: Установка базовых пакетов
+      apt:
+        update_cache: yes
+        name:
+          - ufw
+          - fail2ban
+          - curl
+          - htop
+          - ca-certificates
+          - gnupg
+        state: present
+
+    - name: Сброс правил UFW
+      ufw:
+        state: reset
+
+    - name: Разрешить SSH (22) только из админских подсетей
+      ufw:
+        rule: allow
+        port: "22"
+        proto: tcp
+        src: "{{ item }}"
+      loop: "{{ admin_cidrs }}"
+
+    - name: Включить UFW (закрыть всё остальное входящее)
+      ufw:
+        state: enabled
+        policy: deny
+        direction: incoming
+
+    - name: Тюнинг ядра под БД и сеть (vm.overcommit_memory и защита от флуда)
+      sysctl:
+        name: "{{ item.key }}"
+        value: "{{ item.value }}"
+        state: present
+        reload: yes
+        sysctl_file: /etc/sysctl.d/99-db-tuning.conf
+      loop:
+        - { key: "vm.overcommit_memory", value: "1" }
+        - { key: "vm.swappiness", value: "10" }
+        - { key: "net.ipv4.tcp_syncookies", value: "1" }
+
+    - name: Запретить прямой вход по SSH для root
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PermitRootLogin'
+        line: 'PermitRootLogin no'
+      notify: Restart SSH
+
+    - name: Настройка Fail2ban
+      copy:
+        dest: /etc/fail2ban/jail.local
+        content: |
+          [sshd]
+          enabled = true
+          port = 22
+          maxretry = 5
+          bantime = 3600
+      notify: Restart Fail2ban
+
+  handlers:
+    - name: Restart SSH
+      service: { name: ssh, state: restarted }
+    - name: Restart Fail2ban
+      service: { name: fail2ban, state: restarted, enabled: yes }

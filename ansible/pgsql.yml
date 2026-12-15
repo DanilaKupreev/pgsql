@@ -1,0 +1,141 @@
+---
+- name: Развертывание PostgreSQL 17 + PgBouncer в Docker
+  hosts: db
+  become: yes
+  vars:
+    pg_db_name: "mailserver"
+    pg_user: "mailadmin"
+    pg_password: "SuperStrongDbPassword123!"
+    proxy_url: "http://82.179.130.24:8888"
+
+    db_allowed_cidrs:
+      - "192.168.22.0/24"
+      - "172.18.40.0/24"
+      - "10.100.10.0/24"
+
+  tasks:
+    - name: 1. Установка Docker и Docker Compose
+      apt:
+        name:
+          - docker.io
+          - docker-compose
+          - python3-docker
+        state: present
+        update_cache: yes
+
+    - name: 2. Создание директории настроек Docker systemd
+      file:
+        path: /etc/systemd/system/docker.service.d
+        state: directory
+
+    - name: 3. Настройка HTTP/HTTPS прокси для демона Docker
+      copy:
+        dest: /etc/systemd/system/docker.service.d/http-proxy.conf
+        content: |
+          [Service]
+          Environment="HTTP_PROXY={{ proxy_url }}"
+          Environment="HTTPS_PROXY={{ proxy_url }}"
+          Environment="NO_PROXY=localhost,127.0.0.1,192.168.22.0/24"
+
+    - name: 4. Перезапуск Docker для применения прокси
+      systemd:
+        name: docker
+        state: restarted
+        enabled: yes
+        daemon_reload: yes
+
+    - name: 5. Создание директорий для данных, конфигов и бэкапов PostgreSQL
+      file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0750'
+      loop:
+        - /opt/pgsql
+        - /opt/pgsql/data
+        - /opt/pgsql/backups
+
+    - name: 6. Открыть порты 5432 (Postgres) и 6432 (PgBouncer) только для доверенных подсетей
+      ufw:
+        rule: allow
+        port: "{{ item.1 }}"
+        proto: tcp
+        src: "{{ item.0 }}"
+      loop: "{{ db_allowed_cidrs | product(['5432', '6432']) | list }}"
+
+    - name: 7. Создание оптимизированного конфига postgresql.conf
+      copy:
+        dest: /opt/pgsql/postgresql.conf
+        content: |
+          listen_addresses = '*'
+          max_connections = 300
+          shared_buffers = 2GB
+          effective_cache_size = 6GB
+          maintenance_work_mem = 512MB
+          checkpoint_completion_target = 0.9
+          wal_buffers = 16MB
+          default_statistics_target = 100
+          random_page_cost = 1.1
+          effective_io_concurrency = 200
+          work_mem = 16MB
+          min_wal_size = 1GB
+          max_wal_size = 4GB
+          log_timezone = 'Europe/Moscow'
+          timezone = 'Europe/Moscow'
+
+    - name: 8. Создание docker-compose.yml (PostgreSQL 17 + PgBouncer)
+      copy:
+        dest: /opt/pgsql/docker-compose.yml
+        content: |
+          services:
+            postgres:
+              image: postgres:17-alpine
+              container_name: mail-postgres
+              restart: always
+              environment:
+                POSTGRES_DB: "{{ pg_db_name }}"
+                POSTGRES_USER: "{{ pg_user }}"
+                POSTGRES_PASSWORD: "{{ pg_password }}"
+                TZ: "Europe/Moscow"
+              volumes:
+                - /opt/pgsql/data:/var/lib/postgresql/data
+                - /opt/pgsql/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+              command: postgres -c config_file=/etc/postgresql/postgresql.conf
+              ports:
+                - "5432:5432"
+              healthcheck:
+                test: ["CMD-SHELL", "pg_isready -U {{ pg_user }} -d {{ pg_db_name }}"]
+                interval: 10s
+                timeout: 5s
+                retries: 5
+
+            pgbouncer:
+              image: edoburu/pgbouncer:latest
+              container_name: mail-pgbouncer
+              restart: always
+              depends_on:
+                postgres:
+                  condition: service_healthy
+              environment:
+                DB_HOST: postgres
+                DB_PORT: 5432
+                DB_USER: "{{ pg_user }}"
+                DB_PASSWORD: "{{ pg_password }}"
+                DB_NAME: "{{ pg_db_name }}"
+                POOL_MODE: transaction
+                MAX_CLIENT_CONN: 1000
+                DEFAULT_POOL_SIZE: 50
+                AUTH_TYPE: scram-sha-256
+              ports:
+                - "6432:5432"
+
+    - name: 9. Запуск контейнеров PostgreSQL и PgBouncer
+      command: docker-compose up -d
+      args:
+        chdir: /opt/pgsql
+
+    - name: 10. Настройка ежедневного автобэкапа базы в 03:00 ночи (хранение 7 дней)
+      cron:
+        name: "PostgreSQL daily backup"
+        minute: "0"
+        hour: "3"
+        job: "docker exec mail-postgres pg_dumpall -U {{ pg_user }} | gzip > /opt/pgsql/backups/backup_$(date +\\%Y-\\%m-\\%d).sql.gz && find /opt/pgsql/backups -type f -mtime +7 -delete"

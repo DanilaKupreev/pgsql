@@ -1,0 +1,23 @@
+proxmox_api_url      = "https://10.100.10.51:8006"
+proxmox_api_token    = "root@pam!terraform=CHANGE_ME"
+proxmox_insecure     = true
+proxmox_ssh_user     = "root"
+proxmox_ssh_password = "CHANGE_ME"
+
+pve_node       = "proxmox51"
+pm_iso_storage = "local"
+disk_storage   = "vmdata"
+
+vm_id    = 201
+vm_name  = "db-pgsql-01"
+vm_cores = 4
+vm_ram   = 8192
+vm_disk  = 50
+
+vm_ip      = "192.168.22.41/24"
+vm_gateway = "192.168.22.1"
+vlan_id    = 22
+dns_server = "192.168.22.251"
+
+vm_password     = "CHANGE_ME"
+admin_ssh_cidrs = ["172.18.40.0/24", "10.100.10.0/24"]

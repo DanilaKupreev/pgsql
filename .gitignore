@@ -1,0 +1,17 @@
+# OpenTofu / Terraform
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfvars
+!terraform.tfvars.example
+*.qcow2
+*.img
+
+# Ansible
+ansible/hosts.ini
+ansible/host.ini
+*.retry
+
+# Системный мусор
+.DS_Store

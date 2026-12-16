@@ -6,7 +6,7 @@
     pg_db_name: "mailserver"
     pg_user: "mailadmin"
     pg_password: "SuperStrongDbPassword123!"
-    proxy_url: "http://82.179.130.24:8888"
+    proxy_url: "http://82.179.130.25:8888"
 
     db_allowed_cidrs:
       - "192.168.22.0/24"

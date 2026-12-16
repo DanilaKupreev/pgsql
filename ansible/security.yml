@@ -12,8 +12,8 @@
       copy:
         dest: /etc/apt/apt.conf.d/95proxies
         content: |
-          Acquire::http::Proxy "http://82.179.130.24:8888";
-          Acquire::https::Proxy "http://82.179.130.24:8888";
+          Acquire::http::Proxy "http://82.179.130.25:8888";
+          Acquire::https::Proxy "http://82.179.130.25:8888";
 
 
     - name: Установка базовых пакетов

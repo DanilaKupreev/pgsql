@@ -1,11 +1,10 @@
----
-- name: Развертывание PostgreSQL 17 + PgBouncer в Docker
+- name: Развертывание PostgreSQL 17 + PgBouncer + Redis в Docker
   hosts: db
   become: yes
   vars:
     pg_db_name: "mailserver"
     pg_user: "mailadmin"
-    pg_password: "SuperStrongDbPassword123!"
+    pg_password: "CHANGE_ME_STRONG_DB_PASS"
     proxy_url: "http://82.179.130.25:8888"
 
     db_allowed_cidrs:
@@ -23,12 +22,7 @@
         state: present
         update_cache: yes
 
-    - name: 2. Создание директории настроек Docker systemd
-      file:
-        path: /etc/systemd/system/docker.service.d
-        state: directory
-
-    - name: 2.1. Настройка безопасного пула подсетей Docker (без пересечения с 172.18.40.0/24)
+    - name: 2. Настройка безопасного пула подсетей Docker (без пересечения с 172.18.40.0/24)
       copy:
         dest: /etc/docker/daemon.json
         content: |
@@ -41,8 +35,12 @@
             ]
           }
 
+    - name: 3. Создание директории настроек Docker systemd
+      file:
+        path: /etc/systemd/system/docker.service.d
+        state: directory
 
-    - name: 3. Настройка HTTP/HTTPS прокси для демона Docker
+    - name: 4. Настройка HTTP/HTTPS прокси для демона Docker
       copy:
         dest: /etc/systemd/system/docker.service.d/http-proxy.conf
         content: |
@@ -51,14 +49,14 @@
           Environment="HTTPS_PROXY={{ proxy_url }}"
           Environment="NO_PROXY=localhost,127.0.0.1,192.168.22.0/24"
 
-    - name: 4. Перезапуск Docker для применения прокси
+    - name: 5. Перезапуск Docker для применения прокси и пула подсетей
       systemd:
         name: docker
         state: restarted
         enabled: yes
         daemon_reload: yes
 
-    - name: 5. Создание директорий для данных, конфигов и бэкапов PostgreSQL
+    - name: 6. Создание директорий для данных, конфигов и бэкапов
       file:
         path: "{{ item }}"
         state: directory
@@ -67,16 +65,17 @@
         - /opt/pgsql
         - /opt/pgsql/data
         - /opt/pgsql/backups
+        - /opt/pgsql/redis-data
 
-    - name: 6. Открыть порты 5432 (Postgres) и 6432 (PgBouncer) только для доверенных подсетей
+    - name: 7. Открыть порты 5432 (Postgres), 6432 (PgBouncer) и 6379 (Redis) для доверенных подсетей
       ufw:
         rule: allow
         port: "{{ item.1 }}"
         proto: tcp
         src: "{{ item.0 }}"
-      loop: "{{ db_allowed_cidrs | product(['5432', '6432']) | list }}"
+      loop: "{{ db_allowed_cidrs | product(['5432', '6432', '6379']) | list }}"
 
-    - name: 7. Создание оптимизированного конфига postgresql.conf
+    - name: 8. Создание оптимизированного конфига postgresql.conf
       copy:
         dest: /opt/pgsql/postgresql.conf
         content: |
@@ -96,7 +95,7 @@
           log_timezone = 'Europe/Moscow'
           timezone = 'Europe/Moscow'
 
-    - name: 8. Создание docker-compose.yml (PostgreSQL 17 + PgBouncer)
+    - name: 9. Создание docker-compose.yml (PostgreSQL 17 + PgBouncer + Redis)
       copy:
         dest: /opt/pgsql/docker-compose.yml
         content: |
@@ -142,14 +141,29 @@
               ports:
                 - "6432:5432"
 
-    - name: 9. Запуск контейнеров PostgreSQL и PgBouncer
-      command: docker-compose up -d
+            redis:
+              image: redis:7-alpine
+              container_name: mail-redis
+              restart: always
+              command: redis-server --appendonly yes
+              volumes:
+                - /opt/pgsql/redis-data:/data
+              ports:
+                - "6379:6379"
+
+
+    - name: 10. Пересборка сети и запуск контейнеров
+      shell: |
+        docker-compose down
+        docker network prune -f
+        docker-compose up -d
       args:
         chdir: /opt/pgsql
 
-    - name: 10. Настройка ежедневного автобэкапа базы в 03:00 ночи (хранение 7 дней)
-      cron:
-        name: "PostgreSQL daily backup"
-        minute: "0"
-        hour: "3"
-        job: "docker exec mail-postgres pg_dumpall -U {{ pg_user }} | gzip > /opt/pgsql/backups/backup_$(date +\\%Y-\\%m-\\%d).sql.gz && find /opt/pgsql/backups -type f -mtime +7 -delete"
+    - name: 11. Создание базы данных roundcube для веб-почты (если еще не создана)
+      shell: |
+        docker exec mail-postgres psql -U {{ pg_user }} -d postgres -tc "SELECT 1 FROM pg_database WHERE datname = 'roundcube'" | grep -q 1 || \
+        docker exec mail-postgres psql -U {{ pg_user }} -d postgres -c "CREATE DATABASE roundcube OWNER {{ pg_user }};"
+      register: rc_db_create
+      changed_when: "'CREATE DATABASE' in rc_db_create.stdout"
+

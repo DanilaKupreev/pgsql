@@ -28,6 +28,20 @@
         path: /etc/systemd/system/docker.service.d
         state: directory
 
+    - name: 2.1. Настройка безопасного пула подсетей Docker (без пересечения с 172.18.40.0/24)
+      copy:
+        dest: /etc/docker/daemon.json
+        content: |
+          {
+            "default-address-pools": [
+              {
+                "base": "10.200.0.0/16",
+                "size": 24
+              }
+            ]
+          }
+
+
     - name: 3. Настройка HTTP/HTTPS прокси для демона Docker
       copy:
         dest: /etc/systemd/system/docker.service.d/http-proxy.conf
